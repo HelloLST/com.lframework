@@ -97,7 +97,23 @@ namespace LFramework
         {
             if (manifest == null)
             {
-                LogManager.Error("[ModuleManager] manifest 为 null，无法初始化模块。请在 GameLaunch Inspector 中赋值。");
+                // 修复（探查缺陷 D2）：原实现只打一条 Error 就 return，
+                // 而 IsInitialized 本来就是 false、FailedModules 也是空的 ——
+                // 调用方若只查 HasFailures（而不是同时查 IsInitialized），
+                // 会认为"没有失败"，于是照样打印"启动完成"。
+                // 典型场景：GameLaunch 忘了拖清单，框架什么都没初始化，
+                // 业务却在打"框架启动完成"，之后每次 Open<T>() 都返回 null。
+                // 这里显式登记一条失败，让 HasFailures 能如实反映"启动未完成"。
+                var error = new ArgumentNullException(nameof(manifest), "模块清单为空");
+                _failedModules["<ModuleManifest>"] = error;
+                IsInitialized = false;
+
+                LogManager.Error(
+                    "[ModuleManager] 模块清单(ModuleManifest)为 null，框架未初始化任何模块。\n" +
+                    "修复方式：把 Assets/Resources/ModuleManifest.asset 拖到启动脚本的清单字段，" +
+                    "或在代码中调用 ModuleManifest.CreateDefault() 兜底。\n" +
+                    "在此之前，GetModule<T>() 一律返回 null，UIManager.Open<T>() 等调用都会失败。",
+                    ex: error);
                 return;
             }
 
@@ -120,7 +136,31 @@ namespace LFramework
                     continue;
                 }
 
-                object instance = CreateInstance(type);
+                // 修复（探查缺陷 D1）：CreateInstance 对 MonoBehaviour 走 AddComponent，
+                // 会**同步执行目标组件的 Awake**。UIManager.Init() 这类"在 Awake 里加载
+                // UIRoot 预制体"的模块一旦资源缺失就会抛异常。
+                //
+                // 关键实测结论（Unity 2022.3.62f3c1）：**AddComponent 不会把 Awake 内的
+                // 异常抛给调用方** —— 引擎捕获后写进 Console，然后照常返回组件实例。
+                // 所以外层 try/catch 抓不到，实例也"看起来创建成功"：
+                //   component != null，但内部字段全是 null（UIManager.Canvas == null）
+                // 最终 HasFailures == false，业务以为启动成功，直到第一次 Open<T>() 才炸。
+                //
+                // 既然异常不经过我们的调用栈，就只能从引擎的日志口子旁听：
+                // 在 AddComponent 期间临时挂一个 logMessageReceived，把落在该模块
+                // 创建窗口内的异常抓下来，作为该模块的失败依据。
+                object instance = CreateInstanceCapturingAwakeErrors(type, entry, out Exception creationError);
+
+                if (creationError != null)
+                {
+                    _failedModules[entry.typeName] = creationError;
+                    LogManager.Error(
+                        $"[ModuleManager] 模块创建失败（Awake 内抛异常，通常是初始化所需资源缺失）: " +
+                        $"{entry.typeName} ({entry.displayName})\n" +
+                        $"依赖它的模块将被跳过（见 SkippedModules）。\n{creationError}");
+                    continue;
+                }
+
                 if (instance == null)
                 {
                     LogManager.Error($"[ModuleManager] 创建实例失败: {entry.typeName}，跳过。");
@@ -478,6 +518,80 @@ namespace LFramework
                 if (type != null) return type;
             }
             return null;
+        }
+
+        // ================================================================
+        // 内部: 实例创建（含 Awake 异常捕获）
+        // ================================================================
+
+        /// <summary>
+        /// 创建模块实例，并捕获"被 Unity 吞掉的 Awake 异常"。
+        ///
+        /// 为什么不能简单地 try/catch：<c>AddComponent</c> 内部同步执行 <c>Awake</c>，
+        /// 但**引擎会自己消化这个异常**（写进 Console 后照常返回组件），异常不经过
+        /// 调用方栈帧，所以 try/catch 永远抓不到。实测（Unity 2022.3.62f3c1）：
+        /// Awake 抛异常后 <c>AddComponent</c> 正常返回非 null 组件，只是内部字段全为 null。
+        ///
+        /// 因此改为在创建窗口内临时订阅 <see cref="Application.logMessageReceived"/>，
+        /// 把该窗口内出现的 Exception 当作本模块的创建失败依据。
+        /// 只订阅"当前线程 + 本窗口"，且必然在 finally 里退订，不会影响其他模块。
+        /// </summary>
+        private object CreateInstanceCapturingAwakeErrors(Type type, ModuleEntry entry, out Exception error)
+        {
+            error = null;
+
+            // 只有 MonoBehaviour 会在 AddComponent 时触发 Awake，其余路径有正常异常传播
+            if (!typeof(MonoBehaviour).IsAssignableFrom(type))
+            {
+                try
+                {
+                    return CreateInstance(type);
+                }
+                catch (Exception e)
+                {
+                    error = e;
+                    return null;
+                }
+            }
+
+            Exception captured = null;
+
+            void OnLog(string condition, string stackTrace, LogType logType)
+            {
+                // 只认真正的异常；Warning/Error 文本不算（框架内部会打大量正常日志）
+                if (logType != LogType.Exception && logType != LogType.Error) return;
+                if (captured != null) return;
+
+                captured = new ModuleCreationException(
+                    $"{type.FullName} 创建期（Awake）抛出异常: {condition}", stackTrace);
+            }
+
+            Application.logMessageReceived += OnLog;
+            try
+            {
+                return CreateInstance(type);
+            }
+            catch (Exception e)
+            {
+                // 兜底：非 MonoBehaviour 路径或探针本身出错
+                captured = e;
+                return null;
+            }
+            finally
+            {
+                Application.logMessageReceived -= OnLog;
+                error = captured;
+            }
+        }
+
+        /// <summary>
+        /// 模块创建期异常（Awake 内抛出）。单独定义类型是为了让 FailedModules 里
+        /// 能一眼区分"初始化阶段失败"与"创建阶段失败"。
+        /// </summary>
+        public class ModuleCreationException : Exception
+        {
+            public ModuleCreationException(string message, string stackTrace)
+                : base(message + (string.IsNullOrEmpty(stackTrace) ? string.Empty : "\n" + stackTrace)) { }
         }
 
         // ================================================================

@@ -172,8 +172,6 @@ namespace LFramework
                 {
                     _instance = null;
                     IsExisted = false;
-                    // S2 修复: 不再在此处置 _isQuitting = true
-                    // 运行期单例销毁(如场景卸载)不应阻止其他单例的懒加载
                     // _isQuitting 仅由 Application.quitting 事件置位
                 }
             }

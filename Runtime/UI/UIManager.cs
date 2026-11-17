@@ -1,4 +1,4 @@
-using Cysharp.Threading.Tasks;
+﻿using Cysharp.Threading.Tasks;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -16,8 +16,41 @@ namespace LFramework.UI
         {
             base.Awake();
             if (_isDuplicate) return;
-            Init();
+
+            // P0 架构修正：Awake 只做**与资源无关**的字段初始化。
+            //
+            // 原实现在这里直接调 Init()，而 Init() 会同步 Load UIRoot 预制体。
+            // 这违反了 IModule 的初始化契约，代价是三个具体问题：
+            //   1. 只能同步加载 —— AddressablesLoader.Load<T>() 直接抛 NotSupportedException，
+            //      于是"框架支持替换资源后端"对 UI 子系统实际不成立；
+            //   2. 异常发生在 AddComponent 期间，而 Unity 会**吞掉 Awake 内的异常**
+            //      （实测 2022.3.62f3c1：AddComponent 正常返回、组件非 null、内部字段全 null），
+            //      ModuleManager 的 try/catch 抓不到，失败无法进入 FailedModules；
+            //   3. 失败后组件仍在场景里，带着 Canvas == null 的半初始化状态继续运行。
+            // 搬到 InitializeAsync 后，这三点都由框架既有的契约与 try/catch 自然解决。
+            EnsureRuntimeStateCreated();
         }
+
+        /// <summary>
+        /// 建立不依赖任何资源实例的运行时状态（面板字典、面板栈、句柄表）。
+        /// 与 UIRoot 相关的 Canvas / Layers 由 <see cref="InitializeAsync"/> 负责。
+        /// </summary>
+        private static void EnsureRuntimeStateCreated()
+        {
+            if (_panelDic == null) _panelDic = new Dictionary<Type, UIPanelBase>();
+            _panelStack.Clear();
+
+            foreach (var handle in _panelHandles.Values)
+            {
+                if (handle != null) handle.Dispose();
+            }
+            _panelHandles.Clear();
+        }
+
+        /// <summary>
+        /// 是否已完成 UIRoot 构建（Canvas / Layers 就绪）。打开面板前必须为 true。
+        /// </summary>
+        public static bool IsUIReady => Canvas != null && Layers != null;
 
         private static Dictionary<Type, UIPanelBase> _panelDic = null;
 
@@ -59,24 +92,85 @@ namespace LFramework.UI
 
         public static RectTransform GetLayer(UIPanelLayer layer)
         {
-            return Layers[layer];
+            if (Layers == null)
+            {
+                // P0：初始化搬到 InitializeAsync 之后，"还没初始化就取层级"变成一个
+                // 真实可发生的前置条件错误（例如在 Awake 里就 Open 面板）。
+                // 给一句能定位的话，而不是 Layers[key] 上的 NullReferenceException。
+                throw new InvalidOperationException(
+                    "[UIManager] UI 尚未初始化，无法获取层级节点。" +
+                    "请在 ModuleManager.InitializeAsync 完成后再打开面板（不要在自己的 Awake 里调用 Open<T>()）。");
+            }
+
+            if (!Layers.TryGetValue(layer, out var rect))
+            {
+                throw new InvalidOperationException(
+                    $"[UIManager] 未注册的 UI 层级: {layer}。请检查 UIRoot 预制体的层级节点是否与 UIPanelLayer 枚举一致。");
+            }
+
+            return rect;
         }
 
-        private void Init()
+        /// <summary>
+        /// 构建 UIRoot（Canvas / EventSystem / UICamera / 三个层级节点）。
+        ///
+        /// P0 架构修正：由同步 <c>Init()</c> 改为异步，且**只从 <see cref="InitializeAsync"/> 调用**。
+        /// 这样资源加载走 <see cref="ResourcesManager.LoadAsync{T}"/>，Addressables 后端也能正常工作；
+        /// 失败时抛出的异常会被 ModuleManager 的 try/catch 接住并计入 FailedModules，
+        /// 而不是像原先那样在 Awake 里被 Unity 吞掉、留下一句"已初始化"的假象。
+        /// </summary>
+        private async UniTask InitializeUIAsync()
         {
-            _panelDic = new Dictionary<Type, UIPanelBase>();
-            _panelStack.Clear();
-            foreach (var handle in _panelHandles.Values) handle.Dispose();
-            _panelHandles.Clear();
-            GameObject UIRoot = Instantiate(ResourcesManager.Instance.Load<GameObject>(UISettings.RootPrefabPath));
+            EnsureRuntimeStateCreated();
+
+            string rootPath = UISettings.RootPrefabPath;
+
+            // 异步加载：Addressables 后端不支持同步 Load，原实现会直接抛 NotSupportedException
+            GameObject rootPrefab = await ResourcesManager.Instance.LoadAsync<GameObject>(rootPath);
+            if (rootPrefab == null)
+            {
+                throw new InvalidOperationException(
+                    $"[UIManager] 缺少 UI 根预制体: Assets/Resources/{rootPath}.prefab\n" +
+                    "该预制体是 UIManager 初始化的必需资产，缺失会导致所有面板都无法打开。\n" +
+                    "预制体需包含：Canvas（含 Normal / TopBar / PopUp 三个层级节点）、EventSystem、UI 相机。\n" +
+                    "若目录结构不同，请在 Assets/Resources/ 下放一份 UISettings 资产改 rootPrefabPath。");
+            }
+
+            GameObject UIRoot = Instantiate(rootPrefab);
             Canvas = UIRoot.GetComponentInChildren<Canvas>();
             eventSystem = UIRoot.GetComponentInChildren<EventSystem>();
             UICamera = UIRoot.GetComponentInChildren<Camera>();
+
+            if (Canvas == null)
+            {
+                // 预制体存在但结构不对，同样是"启动看着正常、开面板才炸"，必须当场报出。
+                Destroy(UIRoot);
+                throw new InvalidOperationException(
+                    $"[UIManager] UI 根预制体缺少 Canvas 组件: Assets/Resources/{rootPath}.prefab\n" +
+                    "请确认预制体下挂了 Canvas，且三个层级节点位于 Canvas 子级。");
+            }
+
             Layers = new Dictionary<UIPanelLayer, RectTransform>();
             foreach (UIPanelLayer layer in Enum.GetValues(typeof(UIPanelLayer)))
             {
-                Layers.Add(layer, Canvas.transform.Find(UISettings.GetLayerNodeName(layer)) as RectTransform);
+                string nodeName = UISettings.GetLayerNodeName(layer);
+                var layerNode = Canvas.transform.Find(nodeName) as RectTransform;
+
+                if (layerNode == null)
+                {
+                    // 缺层级节点不能只留空引用给后面 Open<T>() 用，必须指出缺的是哪一层。
+                    Destroy(UIRoot);
+                    Canvas = null;
+                    Layers = null;
+                    throw new InvalidOperationException(
+                        $"[UIManager] UI 根预制体的 Canvas 下缺少层级节点 \"{nodeName}\"（对应 UIPanelLayer.{layer}）\n" +
+                        $"当前预制体: Assets/Resources/{rootPath}.prefab\n" +
+                        "层级节点名必须与 UIPanelLayer 枚举一致（默认 Normal / TopBar / PopUp）。");
+                }
+
+                Layers.Add(layer, layerNode);
             }
+
             DontDestroyOnLoad(UIRoot);
         }
 
@@ -619,8 +713,35 @@ namespace LFramework.UI
         #region IModule 实现
 
         public string DisplayName => GetType().Name;
-        public UniTask InitializeAsync() => UniTask.CompletedTask;
-        public void Dispose() => DestroyAll();
+
+        /// <summary>
+        /// P0 架构修正：把 UIRoot 的构建从 <c>Awake</c> 搬到这个契约方法里。
+        ///
+        /// 原实现返回 <c>UniTask.CompletedTask</c>，真正的初始化却在 Awake 同步跑完 ——
+        /// 契约是空的，等于"框架以为它初始化了，其实是在框架看不见的地方初始化的"。
+        /// 现在失败会作为异常抛出，由 ModuleManager 统一接住并计入 FailedModules，
+        /// 调用方查 HasFailures 即可知道 UI 子系统是否可用。
+        /// </summary>
+        public async UniTask InitializeAsync()
+        {
+            await InitializeUIAsync();
+        }
+
+        public void Dispose()
+        {
+            DestroyAll();
+
+            // 释放 UIRoot 实例，避免退出/重建时残留（原来只有 DontDestroyOnLoad，谁也没销毁它）
+            if (Canvas != null && Canvas.transform.root != null)
+            {
+                Destroy(Canvas.transform.root.gameObject);
+            }
+
+            Canvas = null;
+            eventSystem = null;
+            UICamera = null;
+            Layers = null;
+        }
 
         #endregion
     }
