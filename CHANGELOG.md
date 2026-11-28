@@ -1,9 +1,57 @@
-﻿# Changelog
+# Changelog
 
 All notable changes to this package will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.10.0] - 2026-11-28
+
+> **试吃期第八轮：把「启动期静默失败」这条线收干净。**
+>
+> 三个缺陷的共同特征：**启动看起来完全正常，失败没有任何痕迹**，直到第一次真正使用才炸。
+> 其中 `UIManager` 初始化时机的修正属架构层面的变更（**消费方可见**），故升次版本号而非 `0.9.4`。
+>
+> 本版内容 = `v0.9.3-patch1`（2026-11-17，已推送到远端但未升版本号、未记 CHANGELOG、未跑回归）
+> 的探查修复 + 本轮收口。`v0.9.3-patch1` 这个 tag 保留作历史标记，不再作为安装目标。
+
+### 修复 · 模块与生命周期
+
+- **模块清单为 null 时 `HasFailures` 撒谎**：原实现只打一条 Error 就 `return`，而 `IsInitialized` 本来就是 false、`FailedModules` 也是空的 —— 调用方若只查 `HasFailures`（而不是同时查 `IsInitialized`），会认为"没有失败"，于是照样打印"启动完成"。典型场景：启动脚本忘了拖清单，框架什么都没初始化，业务却在打"框架启动成功"，之后每次 `Open<T>()` 都返回 null。
+  修复：显式登记一条 `<ModuleManifest>` 失败（`ArgumentNullException`），错误消息里直接写明修复方式（拖清单 / `CreateDefault()` 兜底）与后果（`GetModule<T>()` 一律 null）。
+- **`AddComponent` 期间 `Awake` 抛的异常被 Unity 吞掉，模块"创建成功"但内部全空**：这是本轮最隐蔽的一条。`CreateInstance` 对 MonoBehaviour 走 `AddComponent`，会**同步执行目标组件的 `Awake`**；而引擎会自己消化 `Awake` 内的异常（写进 Console 后照常返回组件），异常**不经过调用方栈帧** —— 外层 `try/catch` 永远抓不到。
+  实测（Unity 2022.3.62f3c1）：`Awake` 抛异常后 `AddComponent` 正常返回非 null 组件，只是内部字段全为 null。于是 `HasFailures == false`，业务以为启动成功，直到第一次 `Open<T>()` 才炸，堆栈还指向业务代码。
+  修复：新增 `CreateInstanceCapturingAwakeErrors` —— 只在**创建窗口内**临时订阅 `Application.logMessageReceived`，把窗口内出现的 `Exception` / `Error` 记为 `ModuleCreationException`，计入 `FailedModules` 并连带跳过依赖它的模块；订阅必然在 `finally` 里退订，不影响其他模块。非 MonoBehaviour 路径保持正常异常传播（`try/catch` 有效），不挂探针。
+
+### 变更（行为变更）· UI
+
+- **`UIManager` 的初始化时机从 `Awake` 搬到 `InitializeAsync`**（台账 B3 同类根因）：
+  原实现在 `Awake` 里同步 `Init()` 并 `Load<GameObject>(UIRoot)`，违反 `IModule` 的初始化契约，代价是三个具体问题：
+  1. **只能同步加载** —— `AddressablesLoader.Load<T>()` 直接抛 `NotSupportedException`，于是"框架支持替换资源后端"对 UI 子系统实际不成立；
+  2. **异常被引擎吞掉**（同上条），失败无法进入 `FailedModules`；
+  3. **半初始化实例继续运行** —— 组件还在场景里，`Canvas == null`。
+  修复：`Awake` 只做与资源无关的字段初始化（`EnsureRuntimeStateCreated`），UIRoot 的构建移到 `InitializeAsync`，走 `LoadAsync`；预制体缺失、缺 `Canvas`、缺层级节点三种情况**当场抛 `InvalidOperationException` 并点名缺什么**，由 `ModuleManager` 统一接住计入 `FailedModules`。
+- **`GetLayer` 缺判空**（台账 B3）：原来 `Layers[layer]` 直接索引，UIRoot 缺层级节点时抛 `KeyNotFoundException`，且错误信息不含哪个层级缺失。
+  修复：未初始化时提示"请在 `ModuleManager.InitializeAsync` 完成后再打开面板"；层级未注册时点名是哪个 `UIPanelLayer` 与应该叫什么节点名。
+- **`Dispose` 不销毁 UIRoot**：原来只有 `DontDestroyOnLoad`，谁也没销毁它，重建/退出时残留。
+  修复：`Dispose` 释放 `Canvas` 根节点并清空 `Canvas` / `eventSystem` / `UICamera` / `Layers`。
+
+### 新增 API
+
+- `UIManager.IsUIReady`：UIRoot（Canvas + Layers）是否就绪，打开面板前可直接判断。
+- `ModuleManager.ModuleCreationException`：创建期（`Awake` 内）失败，便于在 `FailedModules` 里与"初始化阶段失败"区分。
+
+### 升级注意（三条，均可能影响现有代码）
+
+1. **`UIManager` 的 UIRoot 在 `ModuleManager.InitializeAsync` 完成后才就绪** —— 不要再在 `Awake` 里 `Open<T>()`；需要提前判断时用 `UIManager.IsUIReady`。
+2. **自定义启动方式**（不经过 `ModuleManager`，直接 `AddComponent<UIManager>()`）必须自己 `await InitializeAsync()`，否则面板打不开。本仓库的 PlayMode 用例即按此改造（新增 `UITestBootstrap`）。
+3. **`GetLayer` 的异常类型变了**：`NullReferenceException` / `KeyNotFoundException` → `InvalidOperationException`，消息里带修复指引。若业务有按异常类型兜底的代码，需要跟着改。
+
+### 测试基线
+
+EditMode **94** + PlayMode **89** = **183** 全绿（0 失败 / 0 跳过），日志扫描零命中。
+本轮新增 `UIInitContractTests` ×2（PlayMode 87 → **89**）：未初始化时 `GetLayer` 抛出可定位的异常、`Dispose` 真正释放 UIRoot 并复位状态。
+`ModuleManagerTests` 改用一个专门的 MonoBehaviour 单例探针（`PreexistingSingletonProbe`）验证"沿用已存在单例"，不再拿 `UIManager` 当道具 —— 它的初始化已变成异步，EditMode 里不该被它拖着跑。
 
 ## [0.9.3] - 2026-11-11
 

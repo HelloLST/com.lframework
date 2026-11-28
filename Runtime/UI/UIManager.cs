@@ -56,12 +56,12 @@ namespace LFramework.UI
 
         /// <summary>
         /// 已注册面板的只读视图。
-        /// 注意：<c>UIManager.Init()</c> 之前为 null（组件未 Awake 时）。调用方需自行判空，
-        /// 或使用 <see cref="PanelDicOrEmpty"/>。
+        /// 注意：<see cref="InitializeAsync"/> 之前为 null（模块尚未初始化时）。
+        /// 调用方需自行判空，或使用 <see cref="PanelDicOrEmpty"/>。
         /// </summary>
         public static IReadOnlyDictionary<Type, UIPanelBase> PanelDic => _panelDic;
 
-        /// <summary>已注册面板（Init 未执行时返回空字典而非 null，避免调用方 NRE）。</summary>
+        /// <summary>已注册面板（未初始化时返回空字典而非 null，避免调用方 NRE）。</summary>
         public static IReadOnlyDictionary<Type, UIPanelBase> PanelDicOrEmpty =>
             _panelDic ?? EmptyPanelDic;
 
@@ -82,7 +82,7 @@ namespace LFramework.UI
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticStateForNewSession()
         {
-            // 关闭 Domain Reload 时清掉上一会话的静态引用（假 null 风险）；Init() 在 Awake 重建（Phase 5 / 5.5）
+            // 关闭 Domain Reload 时清掉上一会话的静态引用（假 null 风险）；0.10.0 起由 InitializeAsync 重建
             _panelDic = null;
             Canvas = null;
             eventSystem = null;
