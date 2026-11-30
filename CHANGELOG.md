@@ -5,6 +5,33 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.3] - 2026-11-30
+
+> **E2：SO 事件通道的派发语义。**
+>
+> 台账记的是「倒序遍历中移除元素导致漏调/重复调」。实际症状取决于**谁退订谁**：
+> 退订**自己**恰好正确（这正是旧注释"倒序遍历允许安全退订"成立的原因），
+> 退订**别人**会让后续元素整体前移 —— 同一个监听器被回调两次，某些排列下还会漏调。
+> 顺带收掉 E3（两个通道各抄了一份遍历逻辑）。
+
+### 修复 · 事件
+
+- **派发改为「快照 + 存活标记」**：本轮新增的订阅下一轮生效；回调里退订的监听器**本轮立即不再回调**。
+- **回调顺序 = 注册顺序**（原来是注册逆序）。
+- **`OnEnable` / `OnDisable` 清空更安全**：先把条目标脏再清表，正在派发的快照不会回调已被清空的监听器（旧实现靠 `if (i >= Count) continue` 兜着，不崩但顺序更乱）。
+- **E3 收敛**：`VoidEventChannel` 与 `GameEventChannel<T>` 的遍历 / 异常隔离逻辑抽到 `EventListenerCollection<TListener>`，改一处不再漏一处。
+
+### 行为变更提示
+
+- **退订在派发中立即生效**，与 `EventCenter` 的纯快照语义**不同**（后者本轮退订不影响本轮派发）。这是刻意的：通道承载稳定业务事件，监听方多是场景对象，对象在回调里被销毁后不应再收到回调。差异已写进《使用说明》§5.10。
+- 回调顺序从「注册逆序」改为「注册顺序」。
+- 同一委托重复 `Subscribe` 仍只生效一次（去重语义不变）；无 API 签名变化。
+
+### 测试基线
+
+EditMode **112** + PlayMode **89** = **201** 全绿，日志扫描零命中。
+新增 `EventChannelTests` ×8：退订他人不重复调用、退订未回调者被跳过、自退订、派发中订阅下轮生效、异常隔离、`ListenerCount` 即时准确、重复订阅去重、带参 payload。
+
 ## [0.10.2] - 2026-11-30
 
 > **A2：换后端时的生命周期归属。**

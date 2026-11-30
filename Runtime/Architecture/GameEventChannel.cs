@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Generic;
 using UnityEngine;
 
 namespace LFramework.Architecture
@@ -11,11 +10,17 @@ namespace LFramework.Architecture
     /// - EventCenter：字符串 key，适合临时的、动态生成 key 的事件（例如按面板类型名派发）；
     /// - 事件通道：资产引用，编译期可追踪、IDE 里能 Find References、策划可在 Inspector 直接连线，
     ///   适合"得分变化""游戏结束"这类稳定的业务事件。稳定事件一律走通道，别再堆字符串常量。
+    ///
+    /// 派发语义（0.10.3 起）：快照派发 + **退订立即生效** + 注册顺序，详见 <see cref="EventListenerCollection{TListener}"/>。
+    /// 注意与 EventCenter 的差异：后者是纯快照（本轮退订不影响本轮派发）。
     /// </summary>
     [CreateAssetMenu(menuName = "LFramework/Events/Void Channel", fileName = "VoidChannel", order = 0)]
     public class VoidEventChannel : ScriptableObject
     {
-        private readonly List<Action> _listeners = new List<Action>();
+        private readonly EventListenerCollection<Action> _listeners = new EventListenerCollection<Action>();
+
+        /// <summary>非捕获静态 lambda：编译器会缓存，派发路径零分配。</summary>
+        private static readonly Action<Action, object> Invoker = (listener, _) => listener();
 
         [TextArea(2, 5)]
         [SerializeField]
@@ -26,35 +31,22 @@ namespace LFramework.Architecture
 
         public int ListenerCount => _listeners.Count;
 
-        /// <summary>触发事件。倒序遍历，允许监听器在回调中安全退订自己。</summary>
+        /// <summary>触发事件。快照派发：回调里新增的订阅下一轮生效，回调里退订的立即不再调用。</summary>
         public void Raise()
         {
-            for (int i = _listeners.Count - 1; i >= 0; i--)
-            {
-                if (i >= _listeners.Count) continue;
-                try
-                {
-                    _listeners[i]?.Invoke();
-                }
-                catch (Exception e)
-                {
-                    // 单个监听器炸掉不应该连累其余监听器，把异常就地拦下并定位到资产
-                    LogManager.Error($"[EventChannel:{name}] 监听器抛出异常：{e}", name);
-                }
-            }
+            _listeners.Raise<object>(null, Invoker, name);
         }
 
         /// <summary>订阅并返回令牌，Dispose 即退订。推荐用令牌管理，避免订阅退订不对称。</summary>
         public IDisposable Subscribe(Action listener)
         {
             if (listener == null) return EmptySubscription.Instance;
-            if (!_listeners.Contains(listener)) _listeners.Add(listener);
+            _listeners.Add(listener);
             return new ChannelSubscription(() => Unsubscribe(listener));
         }
 
         public void Unsubscribe(Action listener)
         {
-            if (listener == null) return;
             _listeners.Remove(listener);
         }
 
@@ -68,10 +60,13 @@ namespace LFramework.Architecture
 
     /// <summary>
     /// 带参事件通道基类。派生具体类型后即可在 Inspector 中创建资产。
+    /// 派发语义同 <see cref="VoidEventChannel"/>。
     /// </summary>
     public abstract class GameEventChannel<T> : ScriptableObject
     {
-        private readonly List<Action<T>> _listeners = new List<Action<T>>();
+        private readonly EventListenerCollection<Action<T>> _listeners = new EventListenerCollection<Action<T>>();
+
+        private static readonly Action<Action<T>, T> Invoker = (listener, payload) => listener(payload);
 
         [TextArea(2, 5)]
         [SerializeField]
@@ -84,30 +79,18 @@ namespace LFramework.Architecture
 
         public void Raise(T payload)
         {
-            for (int i = _listeners.Count - 1; i >= 0; i--)
-            {
-                if (i >= _listeners.Count) continue;
-                try
-                {
-                    _listeners[i]?.Invoke(payload);
-                }
-                catch (Exception e)
-                {
-                    LogManager.Error($"[EventChannel:{name}] 监听器抛出异常：{e}", name);
-                }
-            }
+            _listeners.Raise(payload, Invoker, name);
         }
 
         public IDisposable Subscribe(Action<T> listener)
         {
             if (listener == null) return EmptySubscription.Instance;
-            if (!_listeners.Contains(listener)) _listeners.Add(listener);
+            _listeners.Add(listener);
             return new ChannelSubscription(() => Unsubscribe(listener));
         }
 
         public void Unsubscribe(Action<T> listener)
         {
-            if (listener == null) return;
             _listeners.Remove(listener);
         }
 
