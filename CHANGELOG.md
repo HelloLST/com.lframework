@@ -5,6 +5,34 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.2] - 2026-11-30
+
+> **A2：换后端时的生命周期归属。**
+>
+> `SetLoader` 原来只有一行赋值 —— 被替换的 loader 直接丢掉：它的自动清理循环
+> （UniTask + `CancellationTokenSource`）继续跑、缓存里的资源永不卸载；
+> `ResourcesManager.Dispose` 同样只 `ReleaseAll`，循环一直活到进程结束。
+> 附带一个静默问题：缓存参数是直接透传给 loader 的，换后端后**悄悄回到默认值**。
+
+### 修复 · 资源
+
+- **`SetLoader` 现在会销毁旧后端**：先 `ReleaseAll` 归还缓存，再对实现 `IDisposable` 的 loader 调 `Dispose`；设成同一实例是 no-op；切换前打一条 Warning，点名旧缓存条数与"引用/句柄可能失效"。
+- **`ResourcesLoader` 实现 `IDisposable`**：`Dispose` = 停自动清理循环（CTS 置空）+ 释放全部缓存，幂等。
+- **`ResourcesManager.Dispose` 的泄漏**：改为 释放缓存 → 销毁 loader → 引用置空，后续取用惰性重建干净实例。
+- **缓存参数静默丢失**：`SetMaxCacheCount` / `SetAutoCleanupInterval` 由门面记住并重放到新 loader。
+- **`ReleaseAll` 清理不彻底**：缓存为空时提前 `return`，留下 `_lruList` / `_loadAllGroups` / `_loadingRequests` 残留；现在一律清空。
+
+### 升级注意
+
+- `SetLoader` 的语义明确为"**销毁旧后端**"，只应在启动阶段调用。运行中切换会让旧后端加载的资源被卸载，仍在使用的引用/句柄可能失效（切换日志会点名缓存条数）。
+- 自建后端若持有计时器 / 句柄 / 连接，建议实现 `IDisposable`：框架会统一销毁。不实现也不会崩，但那些内部资源要自己的 `ReleaseAll` 收拾。
+- 无 API 签名变化；`IResourceLoader` 未新增成员（与 0.9.3 加 `ReleaseAllFrom` 不同，这次刻意做成可选能力）。
+
+### 测试基线
+
+EditMode **104** + PlayMode **89** = **193** 全绿，日志扫描零命中。
+新增 `ResourceLoaderSwitchTests` ×6：替换即销毁旧 loader、同实例 no-op、配置重放、`null` 抛参、模块 Dispose 后重建干净 loader、`ResourcesLoader.Dispose` 停循环且幂等。
+
 ## [0.10.1] - 2026-11-30
 
 > **G1：计时器遍历语义修正，外加"回调里增删计时器"的安全化。**

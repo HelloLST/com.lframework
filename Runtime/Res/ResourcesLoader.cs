@@ -17,7 +17,7 @@ namespace LFramework
     ///      允许暂时超限，绝不允许清理循环无限自旋。
     /// Phase 5 / 5.3：清理与卸载改 UniTask 驱动，不再依赖 MonoManager 协程（本类已与 MonoManager 解耦）。
     /// </summary>
-    public class ResourcesLoader : IResourceLoader
+    public class ResourcesLoader : IResourceLoader, IDisposable
     {
         private readonly Dictionary<string, ResourceCacheItem> _cache = new Dictionary<string, ResourceCacheItem>();
         private readonly LinkedList<string> _lruList = new LinkedList<string>();
@@ -223,7 +223,8 @@ namespace LFramework
 
         public void ReleaseAll()
         {
-            if (_cache.Count == 0) return;
+            // 不论缓存是否为空，三张表都要清干净：缓存为空但分组表有残留时，
+            // 旧实现会在这里提前 return，留下一批指向已消失资源的 key。
             foreach (var item in _cache.Values)
             {
                 if (item.Asset is GameObject) continue;
@@ -235,6 +236,7 @@ namespace LFramework
             _cache.Clear();
             _lruList.Clear();
             _loadAllGroups.Clear();
+            _loadingRequests.Clear();
         }
 
         #region 缓存管理
@@ -557,6 +559,25 @@ namespace LFramework
                 _cleanupCts.Dispose();
                 _cleanupCts = null;
             }
+        }
+
+        private bool _disposed;
+
+        /// <summary>
+        /// 完整销毁本后端：停止自动清理循环并释放全部缓存（幂等）。
+        ///
+        /// 打磨台账 A2：换后端 / 模块销毁时，旧 loader 的清理协程（UniTask + CTS）
+        /// 与缓存此前无人回收 —— 每切换一次就多一条永不结束的循环，缓存资源也永不卸载。
+        /// 现在由 <see cref="ResourcesManager"/> 统一调用；自定义后端若持有计时器、
+        /// 句柄或连接，也应实现 <see cref="IDisposable"/>，同样会被这里一并销毁。
+        /// </summary>
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+
+            StopAutoCleanup();
+            ReleaseAll();
         }
 
         public string GetCacheInfo()

@@ -5,6 +5,12 @@ namespace LFramework
 {
     /// <summary>
     /// 资源加载器接口 - 为不同资源后端(Resources/Addressables/AB)提供统一抽象
+    ///
+    /// 生命周期（0.10.2 起 / 打磨台账 A2）：实例由 <see cref="ResourcesManager"/> 持有。
+    /// 被 <see cref="ResourcesManager.SetLoader"/> 替换、或模块销毁时，框架会先调
+    /// <see cref="ReleaseAll"/> 归还全部资源，再对实现了 <see cref="System.IDisposable"/> 的后端调 <c>Dispose</c>。
+    /// **自建后端若持有计时器、句柄或连接，请实现 <see cref="System.IDisposable"/>**，
+    /// 否则这些内部资源会随切换一起泄漏（框架看不到它们）。
     /// </summary>
     public interface IResourceLoader
     {

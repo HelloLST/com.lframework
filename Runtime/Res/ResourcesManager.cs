@@ -11,6 +11,12 @@ namespace LFramework
     {
         private IResourceLoader _loader;
 
+        // 最近一次经本门面设置的缓存参数：换后端时重放（0.10.2 / 台账 A2）。
+        // 旧实现直接透传给 loader，换后端后新 loader 静默回到默认值（100 / 60s），
+        // 业务以为自己设置过 —— 与 A2 同属"切换后端时行为不可预期"。
+        private int? _configuredMaxCacheCount;
+        private float? _configuredCleanupInterval;
+
         /// <summary>
         /// 加载器访问点：惰性创建，任何取用路径都拿得到可用实例。
         /// Phase 9：原实现只在 <see cref="Init"/> 里赋值，一旦有代码绕过 <c>Instance</c>
@@ -29,14 +35,73 @@ namespace LFramework
         {
             base.Init();
             _loader = new ResourcesLoader();
+            ApplyConfiguredSettings(_loader);
         }
 
         /// <summary>
-        /// 替换资源加载器实现（如切换到 Addressables）
+        /// 替换资源加载器实现（如切换到 Addressables）。
+        ///
+        /// 契约（0.10.2 起，打磨台账 A2）：**切换等于销毁旧后端** ——
+        /// 旧 loader 会先 <c>ReleaseAll</c>，若实现了 <see cref="IDisposable"/> 再一并 <c>Dispose</c>
+        /// （停掉它的自动清理循环）。因此：
+        /// - 只应在启动阶段调用，不要在业务运行中来回切；
+        /// - 切换后旧后端加载的资源会被卸载，仍被业务持有的引用/句柄可能失效；
+        /// - 经本门面设置过的缓存参数（上限 / 清理间隔）会重放到新 loader。
         /// </summary>
         public void SetLoader(IResourceLoader loader)
         {
-            _loader = loader ?? throw new ArgumentNullException(nameof(loader));
+            if (loader == null) throw new ArgumentNullException(nameof(loader));
+            if (ReferenceEquals(loader, _loader)) return;
+
+            IResourceLoader previous = _loader;
+            if (previous != null)
+            {
+                LogManager.Warning(
+                    $"[ResourcesManager] 切换资源后端：释放旧 loader（缓存 {previous.GetCacheCount()} 条）。" +
+                    "旧后端加载的资源将被卸载 —— 仍在使用的引用/句柄可能失效，建议只在启动阶段切换。");
+                DisposeLoader(previous);
+            }
+
+            _loader = loader;
+            ApplyConfiguredSettings(loader);
+        }
+
+        /// <summary>
+        /// 销毁一个 loader：先按接口契约归还全部资源，再（若支持）释放其内部生命周期。
+        /// </summary>
+        private static void DisposeLoader(IResourceLoader loader)
+        {
+            if (loader == null) return;
+
+            try
+            {
+                loader.ReleaseAll();
+            }
+            catch (Exception e)
+            {
+                LogManager.Error($"[ResourcesManager] 释放旧 loader 缓存时抛异常（已忽略，继续销毁）: {e}");
+            }
+
+            if (loader is IDisposable disposable)
+            {
+                try
+                {
+                    disposable.Dispose();
+                }
+                catch (Exception e)
+                {
+                    LogManager.Error($"[ResourcesManager] 销毁旧 loader 时抛异常（已忽略）: {e}");
+                }
+            }
+        }
+
+        /// <summary>把门面层记住的缓存参数重放到 loader（未设置过的项不动，保持后端默认）。</summary>
+        private void ApplyConfiguredSettings(IResourceLoader loader)
+        {
+            if (loader == null) return;
+
+            if (_configuredMaxCacheCount.HasValue) loader.SetMaxCacheCount(_configuredMaxCacheCount.Value);
+            if (_configuredCleanupInterval.HasValue) loader.SetAutoCleanupInterval(_configuredCleanupInterval.Value);
         }
 
         public IResourceLoader GetLoader() => Loader;
@@ -183,11 +248,13 @@ namespace LFramework
 
         public void SetMaxCacheCount(int count)
         {
+            _configuredMaxCacheCount = count;
             Loader.SetMaxCacheCount(count);
         }
 
         public void SetAutoCleanupInterval(float intervalSeconds)
         {
+            _configuredCleanupInterval = intervalSeconds;
             Loader.SetAutoCleanupInterval(intervalSeconds);
         }
 
@@ -212,7 +279,19 @@ namespace LFramework
 
         public string DisplayName => GetType().Name;
         public UniTask InitializeAsync() => UniTask.CompletedTask;
-        public void Dispose() => ReleaseAll();
+
+        /// <summary>
+        /// 模块销毁：释放缓存并销毁 loader（停掉其自动清理循环），再把引用置空，
+        /// 让后续取用惰性重建一个干净实例（0.10.2 / 台账 A2 —— 旧实现只 ReleaseAll，
+        /// 循环与 CTS 会一直活到进程结束）。
+        /// </summary>
+        public void Dispose()
+        {
+            IResourceLoader loader = _loader;
+            _loader = null;
+
+            DisposeLoader(loader);
+        }
 
         #endregion
     }
