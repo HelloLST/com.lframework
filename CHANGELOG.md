@@ -5,6 +5,33 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.4] - 2026-11-30
+
+> **H1：缺 key 时把 key 显示给玩家。**
+>
+> `GetLocalizationData` 缺 key 时返回 key 本身 —— 发布包里玩家看到的就是
+> `UI_Main_BtnStart` 这样的开发标识。`ImageLocalization` 更糟：它拿这个 key 当资源路径去请求，
+> 凭空多出一堆"加载失败"日志。而原来的日志只是 Warning，开发期很难注意到。
+
+### 修复 · 本地化
+
+- **缺 key 默认回退空串**：新增 `MissingKeyFallback`（`Empty` / `Key` / `Placeholder`）、`Fallback`、`Placeholder`。默认 `Empty` —— 发布包绝不露 key；需要旧行为时显式设 `Fallback = Key`。
+- **开发期显式可见**：编辑器 / `DEVELOPMENT_BUILD` 下 `UILocalization` 显示 `⟨key⟩`（不受 `Fallback` 影响），管理器记 **Error**（发布包记 Warning）。
+- **按 key 去重**：同一个 key 只报一次；换语言 / 重载配置表后重算 —— 否则 UI 每刷新一次就刷一条日志。
+- **新增 `TryGetLocalizationData(key, out value)`**：静默取表，不写日志、不参与去重，给"缺了就别加载"的调用方用。
+- **`ImageLocalization` 改走 `TryGet`**：缺 key（或值为空）时不再拿 key / 占位符当路径请求，而是释放上一张图、作废在途请求、清空 `sprite`。
+
+### 行为变更提示
+
+- 缺 key 的返回值从「key 本身」改为「空串」（默认）。依赖"key 当占位文本"的代码需显式 `Fallback = MissingKeyFallback.Key`。
+- 编辑器下缺 key 由 Warning 升级为 **Error**，用于在出包前暴露；日志按 key 去重，不会刷屏。
+- `GetLocalizationData` 签名不变；新增成员都是附加的。
+
+### 测试基线
+
+EditMode **120** + PlayMode **89** = **209** 全绿，日志扫描零命中。
+新增 `LocalizationMissingKeyTests` ×8：命中返回原值、三种 Fallback、按 key 去重、`TryGet` 静默不污染去重、换语言重算、编辑器下 `⟨key⟩` 显示。
+
 ## [0.10.3] - 2026-11-30
 
 > **E2：SO 事件通道的派发语义。**

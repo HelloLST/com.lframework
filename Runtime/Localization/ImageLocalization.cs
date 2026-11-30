@@ -53,9 +53,16 @@ namespace LFramework
 
         protected override void RefreshShow()
         {
-            string url = GetLocalizationData();
-            if (string.IsNullOrEmpty(url))
+            LocalizationManager mgr = LocalizationManager.Instance;
+            if (mgr == null || !mgr.TryGetLocalizationData(m_Key, out string url) || string.IsNullOrEmpty(url))
             {
+                // 0.10.4 / 台账 H1：key 缺失（或值为空）时**不能**拿 key / 占位符当路径去请求，
+                // 否则会凭空多出一堆"加载失败"；同时释放上一张图并作废在途请求，避免继续显示过期内容。
+                mgr?.GetLocalizationData(m_Key);   // 记录一次缺失（内部按 key 去重）
+
+                m_RequestGeneration++;
+                ReleaseHeldAssets();
+                if (m_Target != null) m_Target.sprite = null;
                 return;
             }
 

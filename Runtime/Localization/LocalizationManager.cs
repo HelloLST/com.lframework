@@ -7,6 +7,21 @@ using Newtonsoft.Json.Linq;
 
 namespace LFramework
 {
+    /// <summary>
+    /// 缺 key 时的回退策略（0.10.4 / 打磨台账 H1）。
+    /// </summary>
+    public enum MissingKeyFallback
+    {
+        /// <summary>返回空字符串（默认）：发布包里绝不把 key 露给玩家。</summary>
+        Empty = 0,
+
+        /// <summary>返回 key 本身：旧行为（0.10.3 及以前），便于把 key 当占位文本用。</summary>
+        Key = 1,
+
+        /// <summary>返回 <see cref="LocalizationManager.Placeholder"/>（默认 "--"）。</summary>
+        Placeholder = 2,
+    }
+
     public class LocalizationManager : SingletonBase<LocalizationManager>, IModule
     {
         private LocalizationManager()
@@ -35,6 +50,20 @@ namespace LFramework
         private Action m_Callback;
 
         private bool isLoadCompleted;
+
+        // 已报告过的缺失 key：同一个 key 只报一次。
+        // UI 每次刷新都会取一遍文本，缺一个 key 就能把日志刷满 —— 这条去重是 H1 的一部分。
+        private readonly HashSet<string> m_ReportedMissingKeys = new HashSet<string>();
+
+        /// <summary>
+        /// 缺 key 时的回退策略（0.10.4 / 打磨台账 H1）。默认 <see cref="MissingKeyFallback.Empty"/>：
+        /// 旧实现返回 key 本身，于是发布包里玩家看到的是 "UI_Main_BtnStart" 这样的开发标识。
+        /// 需要旧行为时显式设为 <see cref="MissingKeyFallback.Key"/>。
+        /// </summary>
+        public MissingKeyFallback Fallback { get; set; } = MissingKeyFallback.Empty;
+
+        /// <summary><see cref="MissingKeyFallback.Placeholder"/> 时返回的占位文本。</summary>
+        public string Placeholder { get; set; } = "--";
 
         protected override void Init()
         {
@@ -82,6 +111,9 @@ namespace LFramework
 
             m_Language = language;
 
+            // 语言变了，缺 key 的结论也要重算（同一条 key 在另一种语言下可能并不缺）
+            m_ReportedMissingKeys.Clear();
+
             if (m_LanguageTable.TryGetValue(m_Language, out var table))
             {
                 m_CurrentTable = table;
@@ -117,6 +149,7 @@ namespace LFramework
                 }
                 m_LanguageTable = parsed;
                 isLoadCompleted = true;
+                m_ReportedMissingKeys.Clear();   // 表换了，缺 key 结论重算
             }
             catch (Exception e)
             {
@@ -145,6 +178,7 @@ namespace LFramework
 
                 m_LanguageTable = parsed;
                 isLoadCompleted = true;
+                m_ReportedMissingKeys.Clear();   // 表换了，缺 key 结论重算
             }
             catch (Exception e)
             {
@@ -202,21 +236,68 @@ namespace LFramework
             return result;
         }
 
-        // 获取本地化数据
+        // 获取本地化数据（缺 key 时按 Fallback 回退，并按去重规则记一次日志）
         public string GetLocalizationData(string key)
         {
             if (m_CurrentTable == null)
             {
-                LogManager.Warning($"[Localization] 当前语言字典未初始化，返回 key: {key}");
-                return key;
+                ReportMissingKey(key, "当前语言字典未初始化");
+                return ResolveFallback(key);
             }
 
             if (!m_CurrentTable.TryGetValue(key, out string data))
             {
-                LogManager.Warning($"[Localization] key 不存在: {key}");
-                return key;
+                ReportMissingKey(key, "key 不存在");
+                return ResolveFallback(key);
             }
             return data;
+        }
+
+        /// <summary>
+        /// 静默取本地化数据：命中才返回 true。
+        ///
+        /// 与 <see cref="GetLocalizationData"/> 的区别：**不写日志、不参与缺 key 去重**，
+        /// 让调用方自己决定怎么处理（例如资源类 key 缺失时干脆不加载）。
+        /// </summary>
+        public bool TryGetLocalizationData(string key, out string value)
+        {
+            value = null;
+            if (key == null || m_CurrentTable == null) return false;
+            return m_CurrentTable.TryGetValue(key, out value);
+        }
+
+        /// <summary>按当前 <see cref="Fallback"/> 解析缺 key 的返回值（不写日志）。</summary>
+        public string ResolveFallback(string key)
+        {
+            switch (Fallback)
+            {
+                case MissingKeyFallback.Key:
+                    return key ?? string.Empty;
+
+                case MissingKeyFallback.Placeholder:
+                    return Placeholder ?? string.Empty;
+
+                default:
+                    return string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// 记录一次缺失：开发期（编辑器 / DEVELOPMENT_BUILD）报 Error，发布期报 Warning；
+        /// 同一个 key 在"同一次表加载 / 同一种语言"下只报一次。
+        /// </summary>
+        private void ReportMissingKey(string key, string reason)
+        {
+            if (!m_ReportedMissingKeys.Add(key ?? string.Empty)) return;
+
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            LogManager.Error(
+                $"[Localization] {reason}: {key}（开发期界面显示 ⟨{key}⟩，请补齐配置表；" +
+                $"发布包按 Fallback={Fallback} 回退）");
+#else
+            LogManager.Warning(
+                $"[Localization] {reason}: {key}（发布包按 Fallback={Fallback} 回退，界面不会显示 key）");
+#endif
         }
 
         // 是否包含指定 key

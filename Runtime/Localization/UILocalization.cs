@@ -55,23 +55,43 @@ namespace LFramework
             OnChange();
         }
 
-        // 获取本地化数据
+        // 获取本地化数据（0.10.4 / 台账 H1：缺 key 时开发期显示 ⟨key⟩，发布期按 Fallback 回退）
         protected string GetLocalizationData()
         {
-            string data = LocalizationManager.Instance?.GetLocalizationData(m_Key) ?? m_Key;
-            if (m_Args != null && m_Args.Length > 0)
+            LocalizationManager mgr = LocalizationManager.Instance;
+            if (mgr == null) return m_Key;
+
+            if (!mgr.TryGetLocalizationData(m_Key, out string data))
             {
-                try
-                {
-                    return string.Format(data, m_Args);
-                }
-                catch (Exception e)
-                {
-                    LogManager.Warning($"[Localization] 格式化失败 key={m_Key}: {e.Message}");
-                    return data;
-                }
+                // 让管理器按去重规则记一次（编辑器 / DEVELOPMENT_BUILD 报 Error，否则 Warning）
+                string fallback = mgr.GetLocalizationData(m_Key);
+
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                // 开发期强制可见、且不受 Fallback 影响：一眼能看出这是没配的 key
+                return "⟨" + m_Key + "⟩";
+#else
+                // 发布包绝不把 key 露给玩家，按业务配置的 Fallback 回退
+                return fallback;
+#endif
             }
-            return data;
+
+            return FormatLocalized(data);
+        }
+
+        /// <summary>按 m_Args 格式化；参数个数与占位符不匹配时不抛，回退原文本。</summary>
+        private string FormatLocalized(string data)
+        {
+            if (m_Args == null || m_Args.Length == 0) return data;
+
+            try
+            {
+                return string.Format(data, m_Args);
+            }
+            catch (Exception e)
+            {
+                LogManager.Warning($"[Localization] 格式化失败 key={m_Key}: {e.Message}");
+                return data;
+            }
         }
 
         // 获取组件
