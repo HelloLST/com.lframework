@@ -37,6 +37,12 @@ namespace LFramework
         private float _autoCleanupInterval = 60f;
         private CancellationTokenSource _cleanupCts;
 
+        /// <summary>
+        /// "上一轮淘汰失败"标记（A5）：全表都是显式钉住的非 GameObject 时，
+        /// 每 60 秒重扫一遍全表纯属浪费。缓存组成变化（新增 / 卸载 / 调大上限）时复位。
+        /// </summary>
+        private bool _evictionBlocked;
+
         public ResourcesLoader()
         {
             StartAutoCleanup();
@@ -241,11 +247,40 @@ namespace LFramework
 
         #region 缓存管理
 
-        public void SetMaxCacheCount(int count) => _maxCacheCount = Mathf.Max(1, count);
+        public void SetMaxCacheCount(int count)
+        {
+            _maxCacheCount = Mathf.Max(1, count);
+            _evictionBlocked = false;   // 上限变了，重新给淘汰一次机会（A5）
+        }
         public void SetAutoCleanupInterval(float seconds)
         {
             _autoCleanupInterval = Mathf.Max(10f, seconds);
             StartAutoCleanup();
+        }
+
+        /// <summary>
+        /// 手动触发一次容量回收（A5）：与自动清理相同的淘汰规则，返回本次淘汰条数。
+        ///
+        /// 语义要点：全表都是"显式钉住的非 GameObject"时会记住"无可淘汰"（<c>_evictionBlocked</c>），
+        /// 之后直到缓存组成变化才重新尝试 —— 避免自动清理每 60 秒白扫一遍全表。
+        /// 业务可在内存告警 / 切场景时主动调用来压缓存。
+        /// </summary>
+        public int EvictToCapacity()
+        {
+            if (_cache.Count < _maxCacheCount) return 0;
+
+            int evicted = 0;
+            int guard = _cache.Count;
+            while (_cache.Count >= _maxCacheCount && guard-- > 0)
+            {
+                if (!EvictLRU())
+                {
+                    _evictionBlocked = true;
+                    break;
+                }
+                evicted++;
+            }
+            return evicted;
         }
         public int GetCacheCount() => _cache.Count;
         public bool IsCached(string path) => _cache.ContainsKey(path);
@@ -413,6 +448,8 @@ namespace LFramework
 
         private void AddToCache(string path, UnityEngine.Object asset)
         {
+            _evictionBlocked = false;   // 缓存组成变了，之前"无可淘汰"的结论作废（A5）
+
             if (_cache.Count >= _maxCacheCount)
                 EvictLRU();
 
@@ -495,6 +532,7 @@ namespace LFramework
 
         private void ReleaseResource(string path, ResourceCacheItem item)
         {
+            _evictionBlocked = false;   // 缓存组成变了，之前"无可淘汰"的结论作废（A5）
             _cache.Remove(path);
             _lruList.Remove(path);
 
@@ -541,12 +579,19 @@ namespace LFramework
                 await UniTask.Delay(TimeSpan.FromSeconds(_autoCleanupInterval), DelayType.DeltaTime, PlayerLoopTiming.Update, ct);
                 ReleaseUnused();
 
+                // A5：上一轮已确认"全表都被钉住、无可淘汰"，在缓存组成变化前不再重扫
+                if (_evictionBlocked) continue;
+
                 // 容量收紧：EvictLRU 返回 false 说明没有可安全淘汰的项，
                 // 必须终止循环 —— 否则缓存超限时这里会无限自旋卡死主线程（P0-1 修复）
                 int guard = _cache.Count;
                 while (_cache.Count >= _maxCacheCount && guard-- > 0)
                 {
-                    if (!EvictLRU()) break;
+                    if (!EvictLRU())
+                    {
+                        _evictionBlocked = true;
+                        break;
+                    }
                 }
             }
         }

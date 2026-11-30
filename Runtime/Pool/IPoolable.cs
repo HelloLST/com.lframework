@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace LFramework
@@ -36,6 +37,57 @@ namespace LFramework
         /// </summary>
         private IPoolable[] _poolables;
 
+        /// <summary>
+        /// 实际执行过多少次组件收集（诊断 / 测试用）。
+        /// 结构不变时它不应该增长 —— 这正是 F4「缓存生效」的可观测证据；
+        /// 组件结构变化后 +1，是 F5「自动失效」的证据。
+        /// </summary>
+        public int PoolableCollections { get; private set; }
+
+        private bool _warnedStaleCache;
+
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        // 开发期自检的复用缓冲：GetComponents(Type, List) 直接填充，不分配数组
+        private readonly List<Component> _probeBuffer = new List<Component>();
+
+        /// <summary>
+        /// 开发期自检（F5）：组件结构变了就自动让缓存失效，避免"加了 IPoolable 却永远收不到回调"。
+        ///
+        /// 只在编辑器 / DEVELOPMENT_BUILD 下编译 —— 发布包保持 F4 的零开销（每次 Spawn 不做集合查询）。
+        /// 也就是说：**运行期动态增删 IPoolable 后，发布包仍需显式调用 <see cref="InvalidatePoolableCache"/>
+        /// 或 <c>ObjectPoolsManager.InvalidatePoolableCache(go)</c>**，开发期由这里自动兜住并给出一次告警。
+        /// </summary>
+        private void EnsurePoolableCacheFresh()
+        {
+            if (_poolables == null || GameObject == null) return;
+
+            _probeBuffer.Clear();
+            GameObject.GetComponents(typeof(IPoolable), _probeBuffer);
+
+            bool same = _probeBuffer.Count == _poolables.Length;
+            if (same)
+            {
+                for (int i = 0; i < _poolables.Length; i++)
+                {
+                    if (!ReferenceEquals(_poolables[i], _probeBuffer[i]))
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+            }
+            if (same) return;
+
+            _poolables = null;   // 自动失效，随后 GetPoolables() 重新收集
+
+            if (_warnedStaleCache) return;
+            _warnedStaleCache = true;
+            LogManager.Warning(
+                $"[ObjectPool] 检测到 {GameObject.name} 的 IPoolable 组件在运行期发生变化，已自动重建缓存。" +
+                "发布包不做这项检测：真机上动态增删组件请显式调用 InvalidatePoolableCache()。");
+        }
+#endif
+
         public PoolItem(GameObject go, ObjectPool pool)
         {
             GameObject = go;
@@ -67,6 +119,7 @@ namespace LFramework
             }
 
             IPoolable[] found = GameObject.GetComponents<IPoolable>();
+            PoolableCollections++;
             _poolables = found ?? System.Array.Empty<IPoolable>();
             return _poolables;
         }
@@ -76,6 +129,9 @@ namespace LFramework
         /// </summary>
         public void InvokeOnSpawn()
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            EnsurePoolableCacheFresh();
+#endif
             var poolables = GetPoolables();
             for (int i = 0; i < poolables.Length; i++)
             {
@@ -99,6 +155,9 @@ namespace LFramework
         /// </summary>
         public void InvokeOnDespawn()
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            EnsurePoolableCacheFresh();
+#endif
             var poolables = GetPoolables();
             for (int i = 0; i < poolables.Length; i++)
             {

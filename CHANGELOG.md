@@ -5,6 +5,57 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-11-30
+
+> **打磨台账收口版：剩余 13 条全部处理完毕**（9 条代码修复、2 条验证结案、1 条文档、1 条明确不修）。
+> 台账从「待修 13」归零。本版**有一处 API 变化**（`ObjectPool.prefab` → 只读 `Prefab` + `Initialize`），
+> 故升次版本号。
+
+### 修复 · 对象池
+
+- **`PoolItem` 的 `IPoolable` 缓存现在会自动失效**（F5）：开发期（编辑器 / `DEVELOPMENT_BUILD`）每次 Spawn/Despawn 用**无分配的** `GetComponents(Type, List)` 比对组件结构，变了就自动重建并告警一次。发布包不编译这段，保持 F4 的零开销 —— 真机上动态增删组件仍需显式失效。
+- **新增便利入口**：`ObjectPoolsManager.InvalidatePoolableCache(go)` / `ObjectPool.InvalidatePoolableCache(go)`，业务拿不到 `PoolItem` 时也能让缓存失效。
+- **`ObjectPool.prefab` 从 public 字段改为只读**（F3）：新增 `Prefab` 只读属性 + `Initialize(prefab)`。`Initialize` **拒绝在池内已有对象时换预制体** —— 旧实现外部随意改写会让 `_prefabToPool` 的 key 与实际生成物不一致，症状是"取出来的不是想要的预制体"且无任何报错。
+
+### 修复 · UI
+
+- **`Bind` 去重**（B6）：同一 `property` + 同一 `handler` 重复 `Bind` 只绑一次（旧实现 `Changed` 触发两次、解绑动作登记两份）；`Unbind` 同步移除去重登记，解绑后可重新绑定。
+- **`UIComponentBinding._fieldCache` 补会话重置**（B5）：`[RuntimeInitializeOnLoadMethod(SubsystemRegistration)]` + 公开 `ClearFieldCache()`。
+
+### 修复 · 日志
+
+- **`LogEntry.ToJson` 不再是死 API**（D5）：旧实现 `JsonUtility.ToJson(this)` 对全属性类型恒输出 `{}`，改用 Newtonsoft 序列化属性。
+- **`LogSettingsManager.Save()` 不再撒谎**（D2）：非编辑器环境无法写回 Resources，改为输出明确 Warning 并**不再打印"配置已保存"**。
+
+### 修复 · 本地化
+
+- **新增 `ClearNetSpriteCache()` / `NetSpriteCacheCount`**（H4）：切场景压显存不必再引用框架内部类型 `NetSpriteCache`。
+
+### 修复 · 资源
+
+- **容量淘汰的重扫开销**（A5）：全表都是"显式钉住的非 GameObject"时，淘汰失败会记住 `_evictionBlocked`，直到缓存组成/上限变化才重试 —— 不再每 60 秒白扫一遍全表。新增 `ResourcesManager.EvictToCapacity()` 供业务主动压缓存。
+
+### 修复 · 编辑器工具
+
+- **护栏脚本根目录可配**（I1）：`ArchitectureGuardrailSettings.scriptRoot`（默认 `Assets/Scripts`）。旧实现硬编码，脚本换目录后**扫描 0 个文件也报"0 错误"**，护栏等于没跑；现在目录不存在或扫到 0 文件都会明确 Warning。
+- **护栏能力边界写清**（I2）：规则是逐行正则，跨行写法会漏检；它是启发式提醒层，不是编译器。**明确不做**跨行分析（收益低、误报高）。
+
+### 文档 / 结案
+
+- **`ITickable.Tick` 的 deltaTime 语义写进 XML 文档与手册**（C4）：受 `timeScale` 影响，暂停时为 0；需要暂停仍推进请自己用 `unscaledDeltaTime`。
+- **G2 结案**：`Dispose` 后下一帧回收、且回池幂等（0.10.1 已修），台账所述"双份持有"不再可能；新增探针固化。
+- **H2 否决（误记）**：`UILocalization.OnEnable` 只订阅 `ChangeLanguage`，并不调用 `OnChange`；"启用时刷新两次"与代码不符。新增探针固化结论。
+
+### 升级注意
+
+- `ObjectPool.prefab` 字段改为私有 + 只读属性 `Prefab`；设置预制体改用 `Initialize(prefab)`（空池时有效）。直接写 `pool.prefab = x` 会编译失败。
+- 新增成员都是附加的，其余 API 不变。
+
+### 测试基线
+
+EditMode **131** + PlayMode **89** = **220** 全绿，日志扫描零命中。
+新增 `RemainingFixesTests` ×11（F5×2 / B6 / B5 / D5 / H4 / F3 / A5 / G2 / H2 / I1）；`PoolItemPoolableCacheTests` 的判定线改为「实际收集次数」，同时守住 F4 缓存与 F5 自动失效。
+
 ## [0.10.4] - 2026-11-30
 
 > **H1：缺 key 时把 key 显示给玩家。**

@@ -23,6 +23,16 @@ namespace LFramework.UI
 
         private static readonly Dictionary<Type, FieldInfo[]> _fieldCache = new Dictionary<Type, FieldInfo[]>();
 
+        /// <summary>
+        /// 会话重置（B5）：关闭 Domain Reload 时静态缓存不会自己清空。
+        /// <c>FieldInfo</c> 不持有 Unity 对象，风险低，但"静态状态进 Play 清零"是框架纪律，这里补齐。
+        /// </summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetFieldCacheForNewSession() => _fieldCache.Clear();
+
+        /// <summary>清空字段缓存（会话重置 / 测试用）。</summary>
+        public static void ClearFieldCache() => _fieldCache.Clear();
+
         private const BindingFlags _fieldFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
         /// <summary>

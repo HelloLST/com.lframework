@@ -43,9 +43,13 @@ namespace LFramework
             UpdateAssetFromCurrent(asset);
 
             //保存到 Resources 目录
-            SaveAssetToResources(asset);
+            bool saved = SaveAssetToResources(asset);
 
-            Debug.Log($"[LogSettings] 配置已保存: {RESOURCE_PATH}");
+            //D2：非编辑器下 Save 无法落盘 —— 不能再打印"已保存"，那是在撒谎
+            if (saved)
+            {
+                Debug.Log($"[LogSettings] 配置已保存: {RESOURCE_PATH}");
+            }
         }
 
         /// <summary> 获取或创建配置资源 </summary>
@@ -99,8 +103,8 @@ namespace LFramework
             asset.ConnectionTimeout = LogUploader.ConnectionTimeout;
         }
 
-        /// <summary> 保存 asset 到 Resources 目录 </summary>
-        private static void SaveAssetToResources(LogSettingsAsset asset)
+        /// <summary> 保存 asset 到 Resources 目录；返回是否真的落盘 </summary>
+        private static bool SaveAssetToResources(LogSettingsAsset asset)
         {
 #if UNITY_EDITOR
             //在编辑器中，保存到 Assets/Resources 目录下
@@ -130,6 +134,14 @@ namespace LFramework
             }
 
             UnityEditor.AssetDatabase.Refresh();
+            return true;
+#else
+            // D2：Player 构建里没有 AssetDatabase，这里什么都做不了。
+            // 旧实现静默返回，调用方却看到"配置已保存" —— 典型的"配置了却不生效"。
+            Debug.LogWarning(
+                "[LogSettings] 当前不是编辑器环境，无法把日志配置写回 Resources。" +
+                "本次 Save 只更新了运行时配置，重启后不会保留；请改为在编辑器里保存，或从外部配置注入。");
+            return false;
 #endif
         }
 

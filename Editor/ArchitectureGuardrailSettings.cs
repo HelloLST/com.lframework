@@ -17,6 +17,9 @@ namespace LFramework.Editor
     [CreateAssetMenu(menuName = "LFramework/Architecture Guardrail Settings", fileName = "ArchitectureGuardrailSettings")]
     public class ArchitectureGuardrailSettings : ScriptableObject
     {
+        [Tooltip("业务脚本根目录（相对工程根，默认 Assets/Scripts）。脚本放在别的目录时必须改这里，否则护栏扫不到任何文件（I1）")]
+        public string scriptRoot = "Assets/Scripts";
+
         [Tooltip("软提醒规则（正则）。命中时输出 Warning。例如：EventConstKey\\. 用于提示改用 SO 事件通道")]
         public string[] warningPatterns = Array.Empty<string>();
 

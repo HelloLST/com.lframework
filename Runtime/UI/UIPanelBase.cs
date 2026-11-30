@@ -26,6 +26,10 @@ namespace LFramework.UI
         // 已登记的数据绑定解绑动作（惰性创建；Phase 5 / 5.7）
         private List<Action> _unbindActions;
 
+        // 已建立的绑定（property + handler）：Bind 去重依据（0.11.0 / 台账 B6）。
+        // 旧实现直接重复 +=，同一属性同一回调绑两次会让 Changed 触发两次。
+        private List<(object Property, Delegate Handler)> _bindings;
+
         /// <summary>
         /// 生命周期入口，自动按命名约定绑定控件字段
         /// 子类自定义 Awake 时需调用 base.Awake() 才会触发绑定
@@ -81,7 +85,21 @@ namespace LFramework.UI
         {
             if (property == null || handler == null) return;
 
+            // B6：同一 property + 同一 handler 只绑一次。
+            // 旧实现重复 += 会让 Changed 触发两次，且解绑动作也登记两份。
+            if (_bindings == null) _bindings = new List<(object, Delegate)>();
+            for (int i = 0; i < _bindings.Count; i++)
+            {
+                if (ReferenceEquals(_bindings[i].Property, property) && Equals(_bindings[i].Handler, handler))
+                {
+                    if (invokeImmediately) handler(property.Value);
+                    return;
+                }
+            }
+
             property.Changed += handler;
+            _bindings.Add((property, handler));
+
             if (_unbindActions == null) _unbindActions = new List<Action>();
             _unbindActions.Add(() => property.Changed -= handler);
 
@@ -96,6 +114,16 @@ namespace LFramework.UI
         {
             if (property == null || handler == null) return;
             property.Changed -= handler;
+
+            // 同步移除去重登记，否则解绑后无法重新 Bind（B6）
+            if (_bindings == null) return;
+            for (int i = _bindings.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(_bindings[i].Property, property) && Equals(_bindings[i].Handler, handler))
+                {
+                    _bindings.RemoveAt(i);
+                }
+            }
         }
 
         /// <summary>
@@ -104,6 +132,8 @@ namespace LFramework.UI
         /// </summary>
         public void UnbindAll()
         {
+            _bindings?.Clear();
+
             if (_unbindActions == null) return;
             for (int i = 0; i < _unbindActions.Count; i++)
             {

@@ -300,6 +300,17 @@ namespace LFramework
 #endif
         }
 
+        /// <summary>
+        /// 清空网络图片缓存并销毁其持有的 Sprite / Texture2D（H4）。
+        ///
+        /// 切场景 / 进后台想主动把显存压下去时调用。以前业务只能引用框架内部的
+        /// <see cref="NetSpriteCache"/>，等于逼迫调用方知道实现细节。
+        /// </summary>
+        public void ClearNetSpriteCache() => NetSpriteCache.Clear();
+
+        /// <summary>当前网络图片缓存条目数（诊断用，H4）。</summary>
+        public int NetSpriteCacheCount => NetSpriteCache.Count;
+
         // 是否包含指定 key
         public bool HasKey(string key)
         {

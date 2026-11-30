@@ -171,7 +171,7 @@ namespace LFramework
             poolGo.transform.SetParent(_poolsParent.transform);
 
             pool = poolGo.AddComponent<ObjectPool>();
-            pool.prefab = prefab;
+            pool.Initialize(prefab);
 
             //记录映射
             _prefabToPool[prefab] = pool;
@@ -276,6 +276,30 @@ namespace LFramework
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// 让某个池对象的 IPoolable 组件缓存失效（F5 便利入口）。
+        ///
+        /// 运行期给池对象动态增删 <see cref="IPoolable"/> 组件后调用：
+        /// 开发期框架每次 Spawn/Despawn 会自动检测并重建缓存；
+        /// **发布包不做这项检测**（热路径零开销），必须显式调用本方法或 <see cref="PoolItem.InvalidatePoolableCache"/>。
+        /// </summary>
+        /// <returns>找到并处理了该对象返回 true；对象不属于任何已登记的池返回 false</returns>
+        public bool InvalidatePoolableCache(GameObject go)
+        {
+            if (go == null) return false;
+
+            if (_objectToPool.TryGetValue(go, out ObjectPool pool) && pool != null
+                && pool.InvalidatePoolableCache(go))
+            {
+                return true;
+            }
+
+            LogManager.Warning(
+                $"[ObjectPoolsManager] InvalidatePoolableCache: 对象 {(go == null ? "(已销毁)" : go.name)} " +
+                "不属于任何已登记的池，本次调用无效果。");
+            return false;
         }
 
         #region ITickable 实现

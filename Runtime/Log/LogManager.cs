@@ -80,7 +80,14 @@ namespace LFramework
             return $"[{timeStr}][{levelStr}]{deviceInfo} {tagStr}{Message}\n{StackTrace}";
         }
 
-        public string ToJson() => JsonUtility.ToJson(this);
+        /// <summary>
+        /// 序列化为 JSON（D5）。
+        ///
+        /// 旧实现用 <c>JsonUtility.ToJson(this)</c>，而本类型的成员**全是属性**没有字段 ——
+        /// JsonUtility 只序列化字段，于是永远输出 <c>{}</c>（还完全没有调用点，属于会骗人的死 API）。
+        /// 改用 Newtonsoft（包已依赖 com.unity.nuget.newtonsoft-json），属性正常参与序列化。
+        /// </summary>
+        public string ToJson() => Newtonsoft.Json.JsonConvert.SerializeObject(this);
     }
 
     /// <summary>

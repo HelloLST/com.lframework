@@ -155,6 +155,17 @@ namespace LFramework
                 : 0;
         }
 
+        /// <summary>
+        /// 手动触发一次容量回收（A5），返回淘汰条数；自定义后端未实现时返回 0。
+        /// 业务可在内存告警 / 切场景时主动调用，把缓存压回上限内。
+        /// </summary>
+        public int EvictToCapacity()
+        {
+            return Loader is ResourcesLoader concrete
+                ? concrete.EvictToCapacity()
+                : 0;
+        }
+
         public void LoadAsync<T>(string path, Action<T> callback) where T : UnityEngine.Object
         {
             Loader.LoadAsync<T>(path, callback);

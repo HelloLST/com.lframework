@@ -8,8 +8,65 @@ namespace LFramework
     /// </summary>
     public class ObjectPool : MonoBehaviour
     {
-        //对象池预制体
-        public GameObject prefab;
+        //对象池预制体（F3：只读。外部改写会与 ObjectPoolsManager 的 prefab→pool 映射不一致）
+        [SerializeField, HideInInspector]
+        private GameObject prefab;
+
+        /// <summary>池化预制体（只读）。换预制体请用 <see cref="Initialize"/>。</summary>
+        public GameObject Prefab => prefab;
+
+        /// <summary>
+        /// 设置池化预制体。**只能在池为空时调用**（运行时由 ObjectPoolsManager 创建池时注入）。
+        ///
+        /// 为什么不在池内已有对象时换：<c>_prefabToPool</c> 的 key 是创建时的预制体，
+        /// 换了之后池仍按旧预制体生成，而管理器按新 key 查找 —— 映射与实际生成物不一致，
+        /// 表现为"取出来的对象不是想要的预制体"，且没有任何报错（打磨台账 F3）。
+        /// </summary>
+        public bool Initialize(GameObject value)
+        {
+            if (value == null)
+            {
+                LogManager.Error("[ObjectPool] Initialize failed: prefab is null");
+                return false;
+            }
+
+            if (TotalCount > 0)
+            {
+                LogManager.Error(
+                    $"[ObjectPool] 池内已有 {TotalCount} 个对象，拒绝更换预制体（{prefab?.name} → {value.name}）。" +
+                    "请先清空该池，或销毁后由 ObjectPoolsManager 重建。");
+                return false;
+            }
+
+            prefab = value;
+            return true;
+        }
+
+        /// <summary>
+        /// 让指定池对象的 IPoolable 缓存失效（F5 便利入口）。
+        /// 运行期动态增删 IPoolable 组件后调用；开发期框架会自动检测，发布期必须显式调用。
+        /// </summary>
+        public bool InvalidatePoolableCache(GameObject go)
+        {
+            if (go == null) return false;
+
+            if (_usedObjects.TryGetValue(go, out PoolItem used))
+            {
+                used.InvalidatePoolableCache();
+                return true;
+            }
+
+            foreach (PoolItem item in _unusedObjects)
+            {
+                if (item.GameObject == go)
+                {
+                    item.InvalidatePoolableCache();
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         //对象池容量上限，-1 表示无限制
         public int capacity = -1;

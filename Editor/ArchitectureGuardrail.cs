@@ -14,6 +14,9 @@ namespace LFramework.Editor
     /// 作用域：仅扫描 Assets/Scripts 下、排除 Core/ThirdParty/Editor/Tests/Plugins 的业务代码。
     /// 框架内部（Core）允许使用底层 API（单例、查找等），不在校验范围内。
     ///
+    /// 已知局限（I2，0.11.0 起写明）：规则是**逐行正则**，`GameObject` 与 `.Find(` 分两行写的代码会漏检。
+    /// 护栏是启发式提醒层，不是编译器 —— 不要把它当成"没报错就合规"的保证。
+    ///
     /// 行内豁免：在需要跳过的代码行末尾加  // ARCH_EXEMPT  即可忽略该行（用于已知技术债）。
     ///
     /// 触发方式：
@@ -23,7 +26,33 @@ namespace LFramework.Editor
     /// </summary>
     public static class ArchitectureGuardrail
     {
-        private static string ScriptRoot => Application.dataPath + "/Scripts";
+        public const string DefaultScriptRoot = "Assets/Scripts";
+
+        /// <summary>
+        /// 业务脚本根目录：由 <see cref="ArchitectureGuardrailSettings.scriptRoot"/> 配置（I1）。
+        /// 旧实现硬编码 <c>Application.dataPath + "/Scripts"</c> —— 脚本换个目录就"扫描 0 个文件、
+        /// 零违规"，看起来一切正常，其实护栏根本没跑。
+        /// </summary>
+        private static string ScriptRoot
+        {
+            get
+            {
+                var settings = ArchitectureGuardrailSettings.Instance;
+                return ResolveScriptRoot(settings != null ? settings.scriptRoot : null);
+            }
+        }
+
+        /// <summary>把配置里的相对路径解析成绝对路径（I1；公开以便测试与 CI 复用）。</summary>
+        public static string ResolveScriptRoot(string configuredRelativePath)
+        {
+            string relative = string.IsNullOrWhiteSpace(configuredRelativePath)
+                ? DefaultScriptRoot
+                : configuredRelativePath.Trim();
+
+            relative = relative.Replace('\\', '/').Trim('/');
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName.Replace('\\', '/');
+            return projectRoot + "/" + relative;
+        }
 
         // 排除目录（框架内部、第三方、编辑器、测试、插件、StreamingAssets）
         private static readonly string[] ExcludeDirs =
@@ -115,7 +144,18 @@ namespace LFramework.Editor
                 FailBuildEnabled = FailBuildOnHardViolation
             };
             // 空工程没有 Scripts 目录时，合法地产出零文件报告。
-            if (Directory.Exists(ScriptRoot))
+            if (!Directory.Exists(ScriptRoot))
+            {
+                // I1：目录不存在 ≠ 没有违规。必须说出来，否则"扫了 0 个文件、0 个错误"会被当成通过。
+                if (logViolations)
+                {
+                    Debug.LogWarning(
+                        $"[架构护栏] 业务脚本根目录不存在：{ScriptRoot}。\n" +
+                        "护栏本轮不会扫描任何文件。若脚本不在默认位置，请在 " +
+                        "ArchitectureGuardrailSettings.scriptRoot 里改成实际目录。");
+                }
+            }
+            else
             {
                 var files = Directory.GetFiles(ScriptRoot, "*.cs", SearchOption.AllDirectories);
                 System.Array.Sort(files, System.StringComparer.Ordinal);
@@ -125,6 +165,13 @@ namespace LFramework.Editor
                     if (IsExcluded(assetPath)) continue;
                     report.ScannedFiles++;
                     ScanFileIntoReport(assetPath, report, logViolations);
+                }
+
+                if (logViolations && report.ScannedFiles == 0)
+                {
+                    Debug.LogWarning(
+                        $"[架构护栏] {ScriptRoot} 下没有任何 .cs 文件（排除目录 {string.Join(" ", ExcludeDirs)} 之后）。" +
+                        "护栏本轮等于没跑 —— 请检查 scriptRoot 配置与排除清单（I1）。");
                 }
             }
             Directory.CreateDirectory(Path.GetDirectoryName(ReportPath));
