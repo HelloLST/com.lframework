@@ -5,6 +5,22 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.1] - 2026-11-30
+
+> **纯文档补丁：0.11.0 发布时漏了"安装指向"的同步。** 代码零改动。
+>
+> 三份文档的安装版本号还停在 `#v0.10.0` —— 照文档装会拿到 0.10.0，
+> 它会缺 0.10.1~0.11.0 的全部修复（与 0.9.0 那次"文档让人装却装不上"同类）。
+
+### 文档
+
+- `README.md` / `Documentation~/快速上手.md` / `Documentation~/使用说明.md` 三处安装 URL → `#v0.11.1`；《使用说明》头部「包版本」→ `0.11.1`。
+- 复核包内《使用说明》已覆盖 0.10.0~0.11.0 的全部新增能力：`SetLoader` 的销毁语义、事件通道派发三条语义、`MissingKeyFallback` / `⟨key⟩`、`EvictToCapacity`、`PoolItem` 失效入口与 `PoolableCollections`、`ClearNetSpriteCache`、护栏 `scriptRoot`。
+
+### 测试基线
+
+代码未变，沿用 0.11.0 的 EditMode **131** + PlayMode **89** = **220** 全绿（本版只改 3 个 `.md` 与 `package.json`）。
+
 ## [0.11.0] - 2026-11-30
 
 > **打磨台账收口版：剩余 13 条全部处理完毕**（9 条代码修复、2 条验证结案、1 条文档、1 条明确不修）。
