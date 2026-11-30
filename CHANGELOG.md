@@ -5,6 +5,36 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - 2026-11-30
+
+> **G1：计时器遍历语义修正，外加"回调里增删计时器"的安全化。**
+>
+> 台账只记了「swap-remove 打乱同帧到期的回调顺序」。读码后发现同一处还藏着两个更硬的缺陷：
+> `onComplete` 里调 `DisposeAll` 会越界抛异常，并把同一个 `TimerData` **重复回池**
+> —— 两个持有者共享一个计时器，A 的循环计时器会在 B 手里继续跑。
+
+### 修复 · 计时器
+
+- **同帧到期的回调顺序 = 注册顺序**：旧实现从表尾倒序遍历，`onUpdate` / `onComplete` 实际按**注册逆序**触发。
+- **完成一个计时器不再打乱其余计时器的相对顺序**：旧实现把表尾元素 swap 到被移除的位置，下一帧回调顺序随之跳变 —— 长会话下表现为"偶尔两个动效谁先谁后不一样"，且没有任何报错。
+- **`onComplete` 内调用 `DisposeAll` 不再越界**：旧实现在回调清空实名表后仍按索引 swap / `RemoveAt(-1)`，抛 `ArgumentOutOfRangeException`。回调里"一键清空计时器"是完全合理的用法。
+- **回池幂等（`TryRecycle`）**：旧实现 `DisposeAll` 先入池、随后移除分支又入池一次。同一实例被两个持有者共享，且没有堆栈能指回注册方。
+
+### 实现
+
+快照 + 正序触发 + 一趟压缩：每帧把实名表拷进**复用缓冲**（容量稳态后零分配），正序遍历触发回调，再 `O(n)` 压缩把未完成的按原顺序写回、完成的统一回池。旧的 `swap-remove` 与"逐个立即入池"一并删除；`DisposeAll` 改走 `TryRecycle`，回调内调用安全。
+
+### 行为变更提示
+
+- 回调顺序从「注册逆序」变为「注册顺序」。若业务依赖过"后注册先回调"这个巧合顺序，需要调整（框架自身无此依赖）。
+- 回调里 `Register` 的新计时器仍**下一帧**生效（进 `m_TimerListToAdd`），与之前一致。
+- 已知边界：回调里先 `DisposeAll` 再 `Register`（池会复用同一实例）时，该计时器本轮可能多收到一次 `Update`；`duration > 0` 时不会提前完成。
+
+### 测试基线
+
+EditMode **98** + PlayMode **89** = **187** 全绿，日志扫描零命中。
+新增 `TimerMgrTests` ×4：注册顺序触发、完成一个不打乱剩余顺序、回调里 `DisposeAll` 不抛且本轮停止、回池只一次（反射读池计数）。
+
 ## [0.10.0] - 2026-11-28
 
 > **试吃期第八轮：把「启动期静默失败」这条线收干净。**
